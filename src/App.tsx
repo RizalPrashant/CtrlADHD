@@ -52,11 +52,34 @@ interface UserProfile {
 
 type ViewMode = "day" | "week" | "month";
 
+const N8N_CHAT_WEBHOOK =
+  "http://localhost:5678/webhook/7648e644-7c70-4817-844c-474110efc3d7/chat";
+
+function extractN8nChatReply(data: unknown): string | null {
+  if (data == null) return null;
+  if (typeof data === "string") return data;
+  if (typeof data !== "object") return null;
+  const rec = data as Record<string, unknown>;
+  for (const key of ["output", "text", "message", "response"] as const) {
+    const v = rec[key];
+    if (typeof v === "string" && v.trim()) return v;
+  }
+  if (rec.data && typeof rec.data === "object") {
+    const inner = rec.data as Record<string, unknown>;
+    for (const key of ["output", "text", "message"] as const) {
+      const v = inner[key];
+      if (typeof v === "string" && v.trim()) return v;
+    }
+  }
+  return null;
+}
+
 export default function App() {
   const [isAuthenticated, setIsAuthenticated] = useState<boolean | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
   const [isLoading, setIsLoading] = useState(false);
+  const [n8nSessionId, setN8nSessionId] = useState(() => crypto.randomUUID());
   const [events, setEvents] = useState<CalendarEvent[]>([]);
   const [isFetchingEvents, setIsFetchingEvents] = useState(false);
   const [currentDate, setCurrentDate] = useState(new Date());
@@ -152,6 +175,7 @@ export default function App() {
     setIsAuthenticated(false);
     setEvents([]);
     setMessages([]);
+    setN8nSessionId(crypto.randomUUID());
     setUserProfile(null);
     toast.info("Logged out successfully.");
   };
@@ -183,32 +207,41 @@ export default function App() {
 };
 
   const handleSendMessage = async () => {
-  if (!input.trim() || isLoading) return;
-  const { data: { session } } = await supabase.auth.getSession();
-  const accessToken = session?.provider_token;
-
-  const userMessage: Message = { role: "user", parts: [{ text: input }] };
-  setMessages(prev => [...prev, userMessage]);
-  setInput("");
-  setIsLoading(true);
-  try {
-    const res = await fetch("/api/chat", {
-      method: "POST",
-      headers: { 
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${accessToken}`
-      },
-      body: JSON.stringify({ message: input, history: messages }),
-    });
-    if (!res.ok) throw new Error();
-    const data = await res.json();
-    setMessages(prev => [...prev, { role: "model", parts: [{ text: data.text }] }]);
-    fetchEvents();
-  } catch {
-    setMessages(prev => [...prev, { role: "model", parts: [{ text: "Failed to respond." }] }]);
-    toast.error("AI failed to respond.");
-  } finally { setIsLoading(false); }
-};
+    if (!input.trim() || isLoading) return;
+    const userText = input.trim();
+    const userMessage: Message = { role: "user", parts: [{ text: userText }] };
+    setMessages(prev => [...prev, userMessage]);
+    setInput("");
+    setIsLoading(true);
+    try {
+      const res = await fetch(N8N_CHAT_WEBHOOK, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chatInput: userText, sessionId: n8nSessionId }),
+      });
+      const raw = await res.text();
+      let data: unknown;
+      try {
+        data = raw ? JSON.parse(raw) : null;
+      } catch {
+        throw new Error(raw.slice(0, 200) || "Invalid JSON");
+      }
+      if (!res.ok) throw new Error(typeof data === "object" && data && "message" in data ? String((data as { message?: unknown }).message) : raw.slice(0, 200));
+      if (typeof data === "object" && data && "sessionId" in data) {
+        const sid = (data as { sessionId: unknown }).sessionId;
+        if (typeof sid === "string" && sid) setN8nSessionId(sid);
+      }
+      const reply = extractN8nChatReply(data);
+      if (reply == null) throw new Error("Unexpected response shape");
+      setMessages(prev => [...prev, { role: "model", parts: [{ text: reply }] }]);
+      fetchEvents();
+    } catch {
+      setMessages(prev => [...prev, { role: "model", parts: [{ text: "Failed to respond." }] }]);
+      toast.error("AI failed to respond.");
+    } finally {
+      setIsLoading(false);
+    }
+  };
   const navigate = (direction: number) => {
     if (viewMode === "month") setCurrentDate(prev => direction > 0 ? addMonths(prev, 1) : subMonths(prev, 1));
     else if (viewMode === "week") setCurrentDate(prev => direction > 0 ? addWeeks(prev, 1) : subWeeks(prev, 1));
