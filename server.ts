@@ -83,13 +83,13 @@ async function startServer() {
 
   // Auth client helper — defined before any route that uses it
   const getAuthClient = (req: express.Request) => {
-    const tokensStr = req.cookies.google_tokens;
-    if (!tokensStr) return null;
-    const tokens = JSON.parse(tokensStr);
-    const oauth2Client = getOAuth2Client(getRedirectUri());
-    oauth2Client.setCredentials(tokens);
-    return oauth2Client;
-  };
+  const authHeader = req.headers.authorization;
+  if (!authHeader) return null;
+  const accessToken = authHeader.replace("Bearer ", "");
+  const oauth2Client = getOAuth2Client(getRedirectUri());
+  oauth2Client.setCredentials({ access_token: accessToken });
+  return oauth2Client;
+};
 
   // Profile route
   app.get("/api/auth/profile", async (req, res) => {
