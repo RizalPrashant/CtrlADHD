@@ -1,10 +1,9 @@
+import logo from "./assets/logo.png"
 import { useState, useEffect, useMemo, useRef } from "react";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Input } from "@/components/ui/input";
-import { Badge } from "@/components/ui/badge";
-import { Calendar, MessageSquare, LogOut, Settings, Calendar as CalendarIcon, Send, User, Bot, Loader2, Plus, ChevronLeft, ChevronRight, LayoutGrid, List, Clock } from "lucide-react";
+import { LogOut, Send, Loader2, ChevronLeft, ChevronRight } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { Toaster } from "@/components/ui/sonner";
 import { toast } from "sonner";
@@ -28,10 +27,6 @@ import {
   addDays,
   subDays,
   eachHourOfInterval,
-  isWithinInterval,
-  setHours,
-  setMinutes,
-  setSeconds
 } from "date-fns";
 
 interface Message {
@@ -48,6 +43,12 @@ interface CalendarEvent {
   description?: string;
 }
 
+interface UserProfile {
+  name: string;
+  email: string;
+  picture?: string;
+}
+
 type ViewMode = "day" | "week" | "month";
 
 export default function App() {
@@ -60,6 +61,7 @@ export default function App() {
   const [currentDate, setCurrentDate] = useState(new Date());
   const [viewMode, setViewMode] = useState<ViewMode>("month");
   const [now, setNow] = useState(new Date());
+  const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const dayScrollRef = useRef<HTMLDivElement>(null);
 
   const calendarDays = useMemo(() => {
@@ -94,13 +96,12 @@ export default function App() {
     }
   }, [viewMode, currentDate, calendarDays]);
 
-  useEffect(() => {
-    checkAuthStatus();
-  }, []);
+  useEffect(() => { checkAuthStatus(); }, []);
 
   useEffect(() => {
     if (isAuthenticated) {
       fetchEvents();
+      fetchUserProfile();
     }
   }, [isAuthenticated, currentDate, viewMode]);
 
@@ -109,9 +110,20 @@ export default function App() {
       const res = await fetch("/api/auth/status");
       const data = await res.json();
       setIsAuthenticated(data.isAuthenticated);
-    } catch (error) {
-      console.error("Auth check failed:", error);
+    } catch {
       setIsAuthenticated(false);
+    }
+  };
+
+  const fetchUserProfile = async () => {
+    try {
+      const res = await fetch("/api/auth/profile");
+      if (res.ok) {
+        const data = await res.json();
+        setUserProfile(data);
+      }
+    } catch {
+      console.error("Failed to fetch profile");
     }
   };
 
@@ -120,23 +132,16 @@ export default function App() {
       const res = await fetch("/api/auth/url");
       const { url } = await res.json();
       const authWindow = window.open(url, "oauth_popup", "width=600,height=700");
-      
-      if (!authWindow) {
-        toast.error("Popup blocked. Please allow popups to connect.");
-        return;
-      }
-
+      if (!authWindow) { toast.error("Popup blocked."); return; }
       const handleMessage = (event: MessageEvent) => {
         if (event.data?.type === "OAUTH_AUTH_SUCCESS") {
           setIsAuthenticated(true);
-          toast.success("Successfully connected to Google Calendar!");
+          toast.success("Connected to Google Calendar!");
           window.removeEventListener("message", handleMessage);
         }
       };
       window.addEventListener("message", handleMessage);
-    } catch (error) {
-      toast.error("Failed to start authentication.");
-    }
+    } catch { toast.error("Failed to start authentication."); }
   };
 
   const handleLogout = async () => {
@@ -144,6 +149,7 @@ export default function App() {
     setIsAuthenticated(false);
     setEvents([]);
     setMessages([]);
+    setUserProfile(null);
     toast.info("Logged out successfully.");
   };
 
@@ -161,76 +167,55 @@ export default function App() {
         timeMin = startOfDay(currentDate).toISOString();
         timeMax = endOfDay(currentDate).toISOString();
       }
-      
       const res = await fetch(`/api/calendar/events?timeMin=${timeMin}&timeMax=${timeMax}`);
-      if (res.ok) {
-        const data = await res.json();
-        setEvents(data);
-      }
-    } catch (error) {
-      console.error("Failed to fetch events:", error);
-    } finally {
-      setIsFetchingEvents(false);
-    }
+      if (res.ok) setEvents(await res.json());
+    } catch { console.error("Failed to fetch events"); }
+    finally { setIsFetchingEvents(false); }
   };
 
   const handleSendMessage = async () => {
     if (!input.trim() || isLoading) return;
-
     const userMessage: Message = { role: "user", parts: [{ text: input }] };
-    setMessages((prev) => [...prev, userMessage]);
+    setMessages(prev => [...prev, userMessage]);
     setInput("");
     setIsLoading(true);
-
     try {
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          message: input,
-          history: messages,
-        }),
+        body: JSON.stringify({ message: input, history: messages }),
       });
-
-      if (!res.ok) throw new Error("Chat failed");
-
+      if (!res.ok) throw new Error();
       const data = await res.json();
-      const aiMessage: Message = { role: "model", parts: [{ text: data.text }] };
-      setMessages((prev) => [...prev, aiMessage]);
-      
+      setMessages(prev => [...prev, { role: "model", parts: [{ text: data.text }] }]);
       fetchEvents();
-    } catch (error) {
-      const aiErrorMessage: Message = { role: "model", parts: [{ text: "Failed to respond." }] };
-      setMessages((prev) => [...prev, aiErrorMessage]);
+    } catch {
+      setMessages(prev => [...prev, { role: "model", parts: [{ text: "Failed to respond." }] }]);
       toast.error("AI failed to respond.");
-    } finally {
-      setIsLoading(false);
-    }
+    } finally { setIsLoading(false); }
   };
 
   const navigate = (direction: number) => {
-    if (viewMode === "month") {
-      setCurrentDate(prev => direction > 0 ? addMonths(prev, 1) : subMonths(prev, 1));
-    } else if (viewMode === "week") {
-      setCurrentDate(prev => direction > 0 ? addWeeks(prev, 1) : subWeeks(prev, 1));
-    } else {
-      setCurrentDate(prev => direction > 0 ? addDays(prev, 1) : subDays(prev, 1));
-    }
+    if (viewMode === "month") setCurrentDate(prev => direction > 0 ? addMonths(prev, 1) : subMonths(prev, 1));
+    else if (viewMode === "week") setCurrentDate(prev => direction > 0 ? addWeeks(prev, 1) : subWeeks(prev, 1));
+    else setCurrentDate(prev => direction > 0 ? addDays(prev, 1) : subDays(prev, 1));
   };
 
-  const getEventsForDay = (day: Date) => {
-    return events.filter(event => {
-      const eventDate = event.start.dateTime ? parseISO(event.start.dateTime) : parseISO(event.start.date!);
-      return isSameDay(eventDate, day);
-    });
-  };
+  const getEventsForDay = (day: Date) => events.filter(event => {
+    const eventDate = event.start.dateTime ? parseISO(event.start.dateTime) : parseISO(event.start.date!);
+    return isSameDay(eventDate, day);
+  });
 
-  const getEventsForHour = (day: Date, hour: number) => {
-    return events.filter(event => {
-      if (!event.start.dateTime) return false;
-      const eventStart = parseISO(event.start.dateTime);
-      return isSameDay(eventStart, day) && eventStart.getHours() === hour;
-    });
+  const getEventsForHour = (day: Date, hour: number) => events.filter(event => {
+    if (!event.start.dateTime) return false;
+    const eventStart = parseISO(event.start.dateTime);
+    return isSameDay(eventStart, day) && eventStart.getHours() === hour;
+  });
+
+  const getInitial = () => {
+    if (userProfile?.name) return userProfile.name.charAt(0).toUpperCase();
+    if (userProfile?.email) return userProfile.email.charAt(0).toUpperCase();
+    return "?";
   };
 
   if (isAuthenticated === null) {
@@ -249,25 +234,23 @@ export default function App() {
           animate={{ opacity: 1, y: 0 }}
           className="max-w-md space-y-8"
         >
-          <div className="space-y-2">
-            <div className="flex justify-center mb-6">
-              <div className="p-4 bg-[#212529] rounded-2xl">
-                <Calendar className="w-12 h-12 text-white" />
-              </div>
-            </div>
-            <h1 className="text-4xl font-sans font-bold tracking-tight text-[#212529]">
-              Ctrl + ADHD
-            </h1>
-            <p className="text-[#212529]/60 font-sans">
-              Take control of your schedule with AI. Simple, clear, and focused.
-            </p>
+          <div className="flex justify-center mb-12">
+            <img src={logo} alt="Ctrl+ADHD" className="w-40 h-40" />
           </div>
-          <Button 
+          <p className="text-2xl text-[#212529]/60 font-sans font-semibold">Plan less. Live more.</p>
+          <Button
             onClick={handleConnect}
-            className="w-full h-12 bg-[#212529] text-white hover:bg-[#212529]/90 rounded-xl font-sans font-semibold"
+            className="w-full h-14 bg-[#212529] text-white hover:bg-[#212529]/90 rounded-xl font-sans font-semibold text-base flex items-center justify-center gap-3"
           >
-            Connect Google Calendar
+            <svg width="20" height="20" viewBox="0 0 48 48" fill="none">
+              <path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.1 8 2.9l5.7-5.7C34.5 6.5 29.5 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.2-.1-2.4-.4-3.5z"/>
+              <path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 16 19 13 24 13c3.1 0 5.8 1.1 8 2.9l5.7-5.7C34.5 6.5 29.5 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/>
+              <path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.3 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8H6.3C9.7 35.7 16.3 44 24 44z"/>
+              <path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.3-2.3 4.2-4.3 5.6l6.2 5.2C41 35.7 44 30.3 44 24c0-1.2-.1-2.4-.4-3.5z"/>
+            </svg>
+            Continue with Google
           </Button>
+          <p className="text-xs text-[#212529]/30">By continuing, you agree to let CTRL+ADHD access your Google Calendar</p>
         </motion.div>
       </div>
     );
@@ -275,69 +258,37 @@ export default function App() {
 
   return (
     <div className="flex flex-col h-screen bg-[#F8F9FA] text-[#212529] font-sans">
-      {/* Header - Reload Button Deleted */}
-      <header className="flex items-center justify-between px-6 py-4 sticky top-0 z-20">
-        <div className="flex items-center gap-3">
-          <div className="p-2 bg-[#212529] rounded-lg">
-            <Calendar className="w-5 h-5 text-white" />
-          </div>
-          <h1 className="text-xl font-bold tracking-tight">Ctrl + ADHD</h1>
+      <header className="flex items-center justify-between px-6 py-3 sticky top-0 z-20 bg-[#F8F9FA]">
+        {/* Left: Logo only */}
+        <div className="flex items-center">
+          <img src={logo} alt="Ctrl+ADHD" className="w-12 h-12" />
         </div>
-        <div className="flex items-center gap-4">
+
+        {/* Right: all controls */}
+        <div className="flex items-center gap-3">
           <div className="flex items-center bg-[#212529]/5 p-1 rounded-xl">
-            <Button 
-              variant="ghost" 
-              size="sm" 
-              onClick={() => setViewMode('day')}
-              className={`relative h-8 px-4 text-[10px] font-bold uppercase tracking-wider transition-colors z-10 ${
-                viewMode === 'day' ? 'text-white' : 'text-[#212529]/40 hover:text-[#212529]'
-              }`}
-            >
-              {viewMode === 'day' && (
-                <motion.div
-                  layoutId="active-pill"
-                  className="absolute inset-0 bg-[#212529] rounded-lg shadow-sm -z-10"
-                  transition={{ type: "spring", bounce: 0.2, duration: 0.6 }}
-                />
-              )}
-              Day
-            </Button>
-            <Button 
-              variant="ghost" 
-              size="sm" 
-              onClick={() => setViewMode('week')}
-              className={`relative h-8 px-4 text-[10px] font-bold uppercase tracking-wider transition-colors z-10 ${
-                viewMode === 'week' ? 'text-white' : 'text-[#212529]/40 hover:text-[#212529]'
-              }`}
-            >
-              {viewMode === 'week' && (
-                <motion.div
-                  layoutId="active-pill"
-                  className="absolute inset-0 bg-[#212529] rounded-lg shadow-sm -z-10"
-                  transition={{ type: "spring", bounce: 0.2, duration: 0.6 }}
-                />
-              )}
-              Week
-            </Button>
-            <Button 
-              variant="ghost" 
-              size="sm" 
-              onClick={() => setViewMode('month')}
-              className={`relative h-8 px-4 text-[10px] font-bold uppercase tracking-wider transition-colors z-10 ${
-                viewMode === 'month' ? 'text-white' : 'text-[#212529]/40 hover:text-[#212529]'
-              }`}
-            >
-              {viewMode === 'month' && (
-                <motion.div
-                  layoutId="active-pill"
-                  className="absolute inset-0 bg-[#212529] rounded-lg shadow-sm -z-10"
-                  transition={{ type: "spring", bounce: 0.2, duration: 0.6 }}
-                />
-              )}
-              Month
-            </Button>
+            {(['day', 'week', 'month'] as ViewMode[]).map(mode => (
+              <Button
+                key={mode}
+                variant="ghost"
+                size="sm"
+                onClick={() => setViewMode(mode)}
+                className={`relative h-8 px-4 text-[10px] font-bold uppercase tracking-wider transition-colors z-10 ${
+                  viewMode === mode ? 'text-white' : 'text-[#212529]/40 hover:text-[#212529]'
+                }`}
+              >
+                {viewMode === mode && (
+                  <motion.div
+                    layoutId="active-pill"
+                    className="absolute inset-0 bg-[#212529] rounded-lg shadow-sm -z-10"
+                    transition={{ type: "spring", bounce: 0.2, duration: 0.6 }}
+                  />
+                )}
+                {mode}
+              </Button>
+            ))}
           </div>
-          <div className="flex items-center gap-2 bg-[#212529]/5 p-1 rounded-xl">
+          <div className="flex items-center gap-1 bg-[#212529]/5 p-1 rounded-xl">
             <Button variant="ghost" size="icon" onClick={() => navigate(-1)} className="h-8 w-8">
               <ChevronLeft className="w-4 h-4" />
             </Button>
@@ -348,22 +299,36 @@ export default function App() {
               <ChevronRight className="w-4 h-4" />
             </Button>
           </div>
-          <Button variant="ghost" size="icon" onClick={handleLogout}>
+          <Button variant="ghost" size="icon" onClick={handleLogout} title="Log out">
             <LogOut className="w-4 h-4" />
           </Button>
+          {/* Profile avatar */}
+          {userProfile?.picture ? (
+            <img
+              src={userProfile.picture}
+              alt={userProfile.name}
+              className="w-8 h-8 rounded-full object-cover cursor-pointer border border-[#212529]/10"
+              title={userProfile.name}
+            />
+          ) : (
+            <div
+              className="w-8 h-8 rounded-full bg-[#212529] flex items-center justify-center text-white text-xs font-bold cursor-pointer"
+              title={userProfile?.name || "Profile"}
+            >
+              {getInitial()}
+            </div>
+          )}
         </div>
       </header>
 
-      <main className="flex-1 overflow-hidden flex flex-col max-w-4xl mx-auto w-full p-4 gap-6">
-        {/* Top: Calendar Grid */}
-        <section className="flex-none flex flex-col border border-[#212529]/10 rounded-2xl bg-white overflow-hidden shadow-sm">
-          <div className="overflow-auto max-h-[400px] relative" ref={dayScrollRef}>
-            {/* Sticky Header inside scrollable area to align with scrollbar */}
-            <div className={`sticky top-0 z-20 grid ${viewMode === 'day' ? 'grid-cols-[64px_1fr]' : 'grid-cols-[64px_1fr]'} border-b border-[#212529]/10 bg-[#F8F9FA]`}>
+      <main className="flex-1 overflow-hidden flex flex-col max-w-5xl mx-auto w-full px-6 py-4 gap-4">
+        <section className="flex-[3] flex flex-col border border-[#212529]/10 rounded-2xl bg-white overflow-hidden shadow-sm">
+          <div className="overflow-auto h-full relative" ref={dayScrollRef}>
+            <div className="sticky top-0 z-20 grid grid-cols-[64px_1fr] border-b border-[#212529]/10 bg-[#F8F9FA]">
               {viewMode === 'month' ? (
                 <div className="col-span-2 grid grid-cols-7">
                   {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map(day => (
-                    <div key={day} className="py-2 text-center text-[10px] font-bold uppercase tracking-widest text-[#212529]/40">
+                    <div key={day} className="py-3 text-center text-[10px] font-bold uppercase tracking-widest text-[#212529]/40">
                       {day}
                     </div>
                   ))}
@@ -374,12 +339,8 @@ export default function App() {
                   <div className="grid grid-cols-7">
                     {calendarDays.map((day, i) => (
                       <div key={i} className="py-2 text-center flex flex-col gap-0.5 border-r border-[#212529]/5">
-                        <span className="text-[8px] font-bold uppercase tracking-widest text-[#212529]/30">
-                          {format(day, "EEE")}
-                        </span>
-                        <span className={`text-[10px] font-bold mx-auto w-5 h-5 flex items-center justify-center rounded-full ${
-                          isToday(day) ? 'bg-[#212529] text-white' : 'text-[#212529]/60'
-                        }`}>
+                        <span className="text-[8px] font-bold uppercase tracking-widest text-[#212529]/30">{format(day, "EEE")}</span>
+                        <span className={`text-[10px] font-bold mx-auto w-5 h-5 flex items-center justify-center rounded-full ${isToday(day) ? 'bg-[#212529] text-white' : 'text-[#212529]/60'}`}>
                           {format(day, "d")}
                         </span>
                       </div>
@@ -398,139 +359,78 @@ export default function App() {
 
             {viewMode === 'day' ? (
               <div className="flex flex-col relative">
-                {/* Current Time Indicator Line */}
                 {isSameDay(currentDate, now) && (
-                  <div 
-                    className="absolute left-16 right-0 border-t-2 border-red-500 z-10 flex justify-start items-center pointer-events-none"
-                    style={{ top: `${(now.getHours() * 60) + now.getMinutes()}px` }}
-                  >
-                    <span className="bg-red-500 text-white text-[8px] font-bold px-1.5 py-0.5 rounded-r shadow-sm">
-                      {format(now, "h:mm a")}
-                    </span>
+                  <div className="absolute left-16 right-0 border-t-2 border-red-500 z-10 flex justify-start items-center pointer-events-none" style={{ top: `${(now.getHours() * 60) + now.getMinutes()}px` }}>
+                    <span className="bg-red-500 text-white text-[8px] font-bold px-1.5 py-0.5 rounded-r">{format(now, "h:mm a")}</span>
                   </div>
                 )}
-                {hours.map((hour, i) => {
-                  const hourEvents = getEventsForHour(currentDate, hour.getHours());
-                  return (
-                    <div key={i} className="flex border-b border-[#212529]/5 min-h-[60px] group">
-                      <div className="w-16 flex-none flex items-center justify-center border-r border-[#212529]/5">
-                        <span className="text-[10px] font-mono text-[#212529]/40">
-                          {format(hour, "h a")}
-                        </span>
-                      </div>
-                      <div className="flex-1 p-2 space-y-1 relative">
-                        {hourEvents.map(event => (
-                          <div 
-                            key={event.id}
-                            className="text-[9px] p-1.5 bg-[#212529]/5 rounded border-l-2 border-[#212529] font-medium"
-                          >
-                            <div className="truncate">{event.summary}</div>
-                            {event.start.dateTime && (
-                              <div className="text-[8px] opacity-60 mt-0.5">
-                                {format(parseISO(event.start.dateTime), "h:mm a")}
-                              </div>
-                            )}
-                          </div>
-                        ))}
-                      </div>
+                {hours.map((hour, i) => (
+                  <div key={i} className="flex border-b border-[#212529]/5 min-h-[60px]">
+                    <div className="w-16 flex-none flex items-center justify-center border-r border-[#212529]/5">
+                      <span className="text-[10px] font-mono text-[#212529]/40">{format(hour, "h a")}</span>
                     </div>
-                  );
-                })}
+                    <div className="flex-1 p-2 space-y-1">
+                      {getEventsForHour(currentDate, hour.getHours()).map(event => (
+                        <div key={event.id} className="text-[9px] p-1.5 bg-[#212529]/5 rounded border-l-2 border-[#212529] font-medium">
+                          <div className="truncate">{event.summary}</div>
+                          {event.start.dateTime && <div className="text-[8px] opacity-60 mt-0.5">{format(parseISO(event.start.dateTime), "h:mm a")}</div>}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
               </div>
             ) : viewMode === 'week' ? (
               <div className="flex flex-col relative">
-                {/* Current Time Indicator Line for Week View */}
                 {calendarDays.some(day => isSameDay(day, now)) && (
-                  <div 
-                    className="absolute left-16 right-0 border-t-2 border-red-500 z-10 flex justify-start items-center pointer-events-none"
-                    style={{ top: `${(now.getHours() * 60) + now.getMinutes()}px` }}
-                  >
-                    <span className="bg-red-500 text-white text-[8px] font-bold px-1.5 py-0.5 rounded-r shadow-sm">
-                      {format(now, "h:mm a")}
-                    </span>
+                  <div className="absolute left-16 right-0 border-t-2 border-red-500 z-10 flex justify-start items-center pointer-events-none" style={{ top: `${(now.getHours() * 60) + now.getMinutes()}px` }}>
+                    <span className="bg-red-500 text-white text-[8px] font-bold px-1.5 py-0.5 rounded-r">{format(now, "h:mm a")}</span>
                   </div>
                 )}
-                {hours.map((hour, i) => {
-                  return (
-                    <div key={i} className="flex border-b border-[#212529]/5 min-h-[60px] group">
-                      <div className="w-16 flex-none flex items-center justify-center border-r border-[#212529]/5 bg-[#F8F9FA]/30">
-                        <span className="text-[10px] font-mono text-[#212529]/40">
-                          {format(hour, "h a")}
-                        </span>
-                      </div>
-                      <div className="flex-1 grid grid-cols-7">
-                        {calendarDays.map((day, j) => {
-                          const hourEvents = getEventsForHour(day, hour.getHours());
-                          return (
-                            <div 
-                              key={j} 
-                              className={`p-1 border-r border-[#212529]/5 relative ${isToday(day) ? 'bg-blue-50/20' : ''}`}
-                            >
-                              {hourEvents.map(event => (
-                                <div 
-                                  key={event.id}
-                                  className="text-[8px] p-1 bg-[#212529]/5 rounded border-l-2 border-[#212529] font-medium truncate"
-                                  title={event.summary}
-                                >
-                                  {event.summary}
-                                </div>
-                              ))}
-                            </div>
-                          );
-                        })}
-                      </div>
+                {hours.map((hour, i) => (
+                  <div key={i} className="flex border-b border-[#212529]/5 min-h-[60px]">
+                    <div className="w-16 flex-none flex items-center justify-center border-r border-[#212529]/5 bg-[#F8F9FA]/30">
+                      <span className="text-[10px] font-mono text-[#212529]/40">{format(hour, "h a")}</span>
                     </div>
-                  );
-                })}
+                    <div className="flex-1 grid grid-cols-7">
+                      {calendarDays.map((day, j) => (
+                        <div key={j} className={`p-1 border-r border-[#212529]/5 ${isToday(day) ? 'bg-blue-50/20' : ''}`}>
+                          {getEventsForHour(day, hour.getHours()).map(event => (
+                            <div key={event.id} className="text-[8px] p-1 bg-[#212529]/5 rounded border-l-2 border-[#212529] font-medium truncate" title={event.summary}>
+                              {event.summary}
+                            </div>
+                          ))}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
               </div>
             ) : (
               <div className="grid grid-cols-7 h-full">
-                {calendarDays.map((day, i) => {
-                  const dayEvents = getEventsForDay(day);
-                  const isCurrentMonth = isSameMonth(day, currentDate);
-                  
-                  return (
-                    <div 
-                      key={day.toString()} 
-                      className={`p-2 border-r border-b border-[#212529]/5 transition-colors ${
-                        viewMode === 'month' ? 'min-h-[70px]' : 'min-h-[150px]'
-                      } ${
-                        viewMode === 'month' && !isCurrentMonth ? 'bg-[#F8F9FA]/50 opacity-30' : 'bg-white'
-                      } ${isToday(day) ? 'bg-blue-50/30' : ''}`}
-                    >
-                      <div className="flex justify-between items-start mb-1">
-                        <span className={`text-[10px] font-bold ${
-                          isToday(day) ? 'bg-[#212529] text-white w-5 h-5 flex items-center justify-center rounded-full' : 'text-[#212529]/60'
-                        }`}>
-                          {format(day, "d")}
-                        </span>
-                      </div>
-                      <div className="space-y-1">
-                        {dayEvents.map(event => (
-                          <div 
-                            key={event.id}
-                            className="text-[9px] p-1.5 bg-[#212529]/5 rounded border-l-2 border-[#212529] font-medium"
-                            title={event.summary}
-                          >
-                            <div className="truncate">{event.summary}</div>
-                            {viewMode !== 'month' && event.start.dateTime && (
-                              <div className="text-[8px] opacity-60 mt-0.5">
-                                {format(parseISO(event.start.dateTime), "h:mm a")}
-                              </div>
-                            )}
-                          </div>
-                        ))}
-                      </div>
+                {calendarDays.map(day => (
+                  <div
+                    key={day.toString()}
+                    className={`p-2 border-r border-b border-[#212529]/5 min-h-[90px] transition-colors ${!isSameMonth(day, currentDate) ? 'opacity-30' : 'bg-white'} ${isToday(day) ? 'bg-blue-50/30' : ''}`}
+                  >
+                    <span className={`text-[10px] font-bold ${isToday(day) ? 'bg-[#212529] text-white w-5 h-5 flex items-center justify-center rounded-full' : 'text-[#212529]/60'}`}>
+                      {format(day, "d")}
+                    </span>
+                    <div className="space-y-1 mt-1">
+                      {getEventsForDay(day).map(event => (
+                        <div key={event.id} className="text-[9px] p-1.5 bg-[#212529]/5 rounded border-l-2 border-[#212529] font-medium" title={event.summary}>
+                          <div className="truncate">{event.summary}</div>
+                        </div>
+                      ))}
                     </div>
-                  );
-                })}
+                  </div>
+                ))}
               </div>
             )}
           </div>
         </section>
 
-        {/* Simplistic AI Assistant */}
-        <section className="flex-1 flex flex-col gap-4 overflow-hidden">
+        <section className="flex-[1] flex flex-col gap-3 overflow-hidden">
           <div className="flex gap-2">
             <div className="relative flex-1">
               <Input
@@ -546,8 +446,8 @@ export default function App() {
                 </div>
               )}
             </div>
-            <Button 
-              onClick={handleSendMessage} 
+            <Button
+              onClick={handleSendMessage}
               disabled={isLoading || !input.trim()}
               className="h-12 w-12 bg-[#212529] text-white hover:bg-[#212529]/90 rounded-xl shrink-0"
             >
@@ -556,43 +456,24 @@ export default function App() {
           </div>
 
           <ScrollArea className="flex-1">
-            <div className="space-y-6 pb-4">
+            <div className="space-y-4 pb-2">
               <AnimatePresence initial={false}>
-                {/* Group messages by pairs (User + AI) - Reverse Chronological Order */}
                 {Array.from({ length: Math.ceil(messages.length / 2) }, (_, i) => {
                   const pairIndex = messages.length - 1 - (i * 2);
                   const aiMsg = messages[pairIndex];
                   const userMsg = messages[pairIndex - 1];
-
                   return (
-                    <motion.div
-                      key={i}
-                      initial={{ opacity: 0 }}
-                      animate={{ opacity: 1 }}
-                      className="flex flex-col gap-4 border-b border-[#212529]/5 pb-6 last:border-0"
-                    >
+                    <motion.div key={i} initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="flex flex-col gap-3 border-b border-[#212529]/5 pb-4 last:border-0">
                       {userMsg && (
                         <div className="flex flex-col gap-1">
-                          <div className="flex items-center gap-2">
-                            <span className="text-[10px] font-bold uppercase tracking-widest text-[#212529]/30">
-                              You
-                            </span>
-                          </div>
-                          <p className="text-sm text-[#212529]/60 leading-relaxed whitespace-pre-wrap">
-                            {userMsg.parts[0].text}
-                          </p>
+                          <span className="text-[10px] font-bold uppercase tracking-widest text-[#212529]/30">You</span>
+                          <p className="text-sm text-[#212529]/60 leading-relaxed whitespace-pre-wrap">{userMsg.parts[0].text}</p>
                         </div>
                       )}
                       {aiMsg && (
                         <div className="flex flex-col gap-1">
-                          <div className="flex items-center gap-2">
-                            <span className="text-[10px] font-bold uppercase tracking-widest text-[#212529]/30">
-                              Assistant
-                            </span>
-                          </div>
-                          <p className={`text-sm leading-relaxed whitespace-pre-wrap ${
-                            aiMsg.parts[0].text === "Failed to respond." ? "text-red-400/60 italic" : "text-[#212529]/60"
-                          }`}>
+                          <span className="text-[10px] font-bold uppercase tracking-widest text-[#212529]/30">Assistant</span>
+                          <p className={`text-sm leading-relaxed whitespace-pre-wrap ${aiMsg.parts[0].text === "Failed to respond." ? "text-red-400/60 italic" : "text-[#212529]/60"}`}>
                             {aiMsg.parts[0].text}
                           </p>
                         </div>
