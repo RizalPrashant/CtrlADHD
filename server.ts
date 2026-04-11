@@ -1,4 +1,6 @@
-import "dotenv/config";
+import dotenv from "dotenv"
+dotenv.config({ path: ".env.local" })
+
 import express from "express";
 import { createServer as createViteServer } from "vite";
 import path from "path";
@@ -37,11 +39,10 @@ async function startServer() {
       const oauth2Client = getOAuth2Client(getRedirectUri());
       const { tokens } = await oauth2Client.getToken(code as string);
       
-      // Store tokens in a secure cookie
       res.cookie("google_tokens", JSON.stringify(tokens), {
         httpOnly: true,
-        secure: true,
-        sameSite: "none",
+        secure: false,
+        sameSite: "lax",
         maxAge: 30 * 24 * 60 * 60 * 1000, // 30 days
       });
 
@@ -74,13 +75,13 @@ async function startServer() {
   app.post("/api/auth/logout", (req, res) => {
     res.clearCookie("google_tokens", {
       httpOnly: true,
-      secure: true,
-      sameSite: "none",
+      secure: false,
+      sameSite: "lax",
     });
     res.json({ success: true });
   });
 
-  // Calendar API Proxy
+  // Auth client helper — defined before any route that uses it
   const getAuthClient = (req: express.Request) => {
     const tokensStr = req.cookies.google_tokens;
     if (!tokensStr) return null;
@@ -90,6 +91,25 @@ async function startServer() {
     return oauth2Client;
   };
 
+  // Profile route
+  app.get("/api/auth/profile", async (req, res) => {
+    const auth = getAuthClient(req);
+    if (!auth) return res.status(401).json({ error: "Unauthorized" });
+    try {
+      const oauth2 = google.oauth2({ version: "v2", auth });
+      const { data } = await oauth2.userinfo.get();
+      res.json({
+        name: data.name,
+        email: data.email,
+        picture: data.picture,
+      });
+    } catch (error) {
+      console.error("Profile error:", error);
+      res.status(500).json({ error: "Failed to fetch profile" });
+    }
+  });
+
+  // Calendar Events
   app.get("/api/calendar/events", async (req, res) => {
     const auth = getAuthClient(req);
     if (!auth) return res.status(401).json({ error: "Unauthorized" });
@@ -201,7 +221,6 @@ async function startServer() {
           }
         }
 
-        // Send tool results back to Gemini to get final response
         const finalResult = await chat.sendMessage(toolResults.map(tr => ({
           functionResponse: tr
         })));
