@@ -7,6 +7,7 @@ import { LogOut, Send, Loader2, ChevronLeft, ChevronRight } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { Toaster } from "@/components/ui/sonner";
 import { toast } from "sonner";
+import { supabase } from "@/lib/supabase";
 import { 
   format, 
   startOfMonth, 
@@ -106,13 +107,8 @@ export default function App() {
   }, [isAuthenticated, currentDate, viewMode]);
 
   const checkAuthStatus = async () => {
-    try {
-      const res = await fetch("/api/auth/status");
-      const data = await res.json();
-      setIsAuthenticated(data.isAuthenticated);
-    } catch {
-      setIsAuthenticated(false);
-    }
+    const { data } = await supabase.auth.getSession();
+    setIsAuthenticated(!!data.session);
   };
 
   const fetchUserProfile = async () => {
@@ -128,24 +124,21 @@ export default function App() {
   };
 
   const handleConnect = async () => {
-    try {
-      const res = await fetch("/api/auth/url");
-      const { url } = await res.json();
-      const authWindow = window.open(url, "oauth_popup", "width=600,height=700");
-      if (!authWindow) { toast.error("Popup blocked."); return; }
-      const handleMessage = (event: MessageEvent) => {
-        if (event.data?.type === "OAUTH_AUTH_SUCCESS") {
-          setIsAuthenticated(true);
-          toast.success("Connected to Google Calendar!");
-          window.removeEventListener("message", handleMessage);
-        }
-      };
-      window.addEventListener("message", handleMessage);
-    } catch { toast.error("Failed to start authentication."); }
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider: "google",
+      options: {
+        redirectTo: window.location.origin,
+      },
+    });
+
+    if (error) {
+      toast.error("Failed to start Google login.");
+      console.error(error);
+    }
   };
 
   const handleLogout = async () => {
-    await fetch("/api/auth/logout", { method: "POST" });
+    await supabase.auth.signOut();
     setIsAuthenticated(false);
     setEvents([]);
     setMessages([]);
@@ -242,13 +235,7 @@ export default function App() {
             onClick={handleConnect}
             className="w-full h-14 bg-[#212529] text-white hover:bg-[#212529]/90 rounded-xl font-sans font-semibold text-base flex items-center justify-center gap-3"
           >
-            <svg width="20" height="20" viewBox="0 0 48 48" fill="none">
-              <path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.1 8 2.9l5.7-5.7C34.5 6.5 29.5 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.2-.1-2.4-.4-3.5z"/>
-              <path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 16 19 13 24 13c3.1 0 5.8 1.1 8 2.9l5.7-5.7C34.5 6.5 29.5 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/>
-              <path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.3 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8H6.3C9.7 35.7 16.3 44 24 44z"/>
-              <path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.3-2.3 4.2-4.3 5.6l6.2 5.2C41 35.7 44 30.3 44 24c0-1.2-.1-2.4-.4-3.5z"/>
-            </svg>
-            Continue with Google
+            Connect to Google Calendar
           </Button>
           <p className="text-xs text-[#212529]/30">By continuing, you agree to let CTRL+ADHD access your Google Calendar</p>
         </motion.div>
