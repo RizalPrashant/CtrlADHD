@@ -7,7 +7,7 @@ import { LogOut, Send, Loader2, ChevronLeft, ChevronRight } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { Toaster } from "@/components/ui/sonner";
 import { toast } from "sonner";
-import { supabase } from "@/lib/supabase";
+import { supabase } from "../lib/supabase";
 import { 
   format, 
   startOfMonth, 
@@ -97,29 +97,42 @@ export default function App() {
     }
   }, [viewMode, currentDate, calendarDays]);
 
-  useEffect(() => { checkAuthStatus(); }, []);
+  useEffect(() => {
+    checkAuthStatus();
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+      setIsAuthenticated(!!session);
+      if (session?.user) {
+        setUserProfile({
+          name: session.user.user_metadata?.full_name || "",
+          email: session.user.email || "",
+          picture: session.user.user_metadata?.avatar_url || "",
+        });
+      } else {
+        setUserProfile(null);
+      }
+    });
+    return () => subscription.unsubscribe();
+  }, []);
 
   useEffect(() => {
     if (isAuthenticated) {
       fetchEvents();
-      fetchUserProfile();
     }
   }, [isAuthenticated, currentDate, viewMode]);
 
   const checkAuthStatus = async () => {
-    const { data } = await supabase.auth.getSession();
-    setIsAuthenticated(!!data.session);
-  };
-
-  const fetchUserProfile = async () => {
     try {
-      const res = await fetch("/api/auth/profile");
-      if (res.ok) {
-        const data = await res.json();
-        setUserProfile(data);
+      const { data: { session } } = await supabase.auth.getSession();
+      setIsAuthenticated(!!session);
+      if (session?.user) {
+        setUserProfile({
+          name: session.user.user_metadata?.full_name || "",
+          email: session.user.email || "",
+          picture: session.user.user_metadata?.avatar_url || "",
+        });
       }
     } catch {
-      console.error("Failed to fetch profile");
+      setIsAuthenticated(false);
     }
   };
 
@@ -127,14 +140,11 @@ export default function App() {
     const { error } = await supabase.auth.signInWithOAuth({
       provider: "google",
       options: {
+        scopes: "https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.readonly",
         redirectTo: window.location.origin,
-      },
+      }
     });
-
-    if (error) {
-      toast.error("Failed to start Google login.");
-      console.error(error);
-    }
+    if (error) toast.error("Failed to connect with Google.");
   };
 
   const handleLogout = async () => {
@@ -147,47 +157,58 @@ export default function App() {
   };
 
   const fetchEvents = async () => {
-    setIsFetchingEvents(true);
-    try {
-      let timeMin, timeMax;
-      if (viewMode === "month") {
-        timeMin = startOfMonth(currentDate).toISOString();
-        timeMax = endOfMonth(currentDate).toISOString();
-      } else if (viewMode === "week") {
-        timeMin = startOfWeek(currentDate).toISOString();
-        timeMax = endOfWeek(currentDate).toISOString();
-      } else {
-        timeMin = startOfDay(currentDate).toISOString();
-        timeMax = endOfDay(currentDate).toISOString();
-      }
-      const res = await fetch(`/api/calendar/events?timeMin=${timeMin}&timeMax=${timeMax}`);
-      if (res.ok) setEvents(await res.json());
-    } catch { console.error("Failed to fetch events"); }
-    finally { setIsFetchingEvents(false); }
-  };
+  setIsFetchingEvents(true);
+  try {
+    const { data: { session } } = await supabase.auth.getSession();
+    const accessToken = session?.provider_token;
+    if (!accessToken) return;
+
+    let timeMin, timeMax;
+    if (viewMode === "month") {
+      timeMin = startOfMonth(currentDate).toISOString();
+      timeMax = endOfMonth(currentDate).toISOString();
+    } else if (viewMode === "week") {
+      timeMin = startOfWeek(currentDate).toISOString();
+      timeMax = endOfWeek(currentDate).toISOString();
+    } else {
+      timeMin = startOfDay(currentDate).toISOString();
+      timeMax = endOfDay(currentDate).toISOString();
+    }
+    const res = await fetch(`/api/calendar/events?timeMin=${timeMin}&timeMax=${timeMax}`, {
+      headers: { Authorization: `Bearer ${accessToken}` }
+    });
+    if (res.ok) setEvents(await res.json());
+  } catch { console.error("Failed to fetch events"); }
+  finally { setIsFetchingEvents(false); }
+};
 
   const handleSendMessage = async () => {
-    if (!input.trim() || isLoading) return;
-    const userMessage: Message = { role: "user", parts: [{ text: input }] };
-    setMessages(prev => [...prev, userMessage]);
-    setInput("");
-    setIsLoading(true);
-    try {
-      const res = await fetch("/api/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: input, history: messages }),
-      });
-      if (!res.ok) throw new Error();
-      const data = await res.json();
-      setMessages(prev => [...prev, { role: "model", parts: [{ text: data.text }] }]);
-      fetchEvents();
-    } catch {
-      setMessages(prev => [...prev, { role: "model", parts: [{ text: "Failed to respond." }] }]);
-      toast.error("AI failed to respond.");
-    } finally { setIsLoading(false); }
-  };
+  if (!input.trim() || isLoading) return;
+  const { data: { session } } = await supabase.auth.getSession();
+  const accessToken = session?.provider_token;
 
+  const userMessage: Message = { role: "user", parts: [{ text: input }] };
+  setMessages(prev => [...prev, userMessage]);
+  setInput("");
+  setIsLoading(true);
+  try {
+    const res = await fetch("/api/chat", {
+      method: "POST",
+      headers: { 
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${accessToken}`
+      },
+      body: JSON.stringify({ message: input, history: messages }),
+    });
+    if (!res.ok) throw new Error();
+    const data = await res.json();
+    setMessages(prev => [...prev, { role: "model", parts: [{ text: data.text }] }]);
+    fetchEvents();
+  } catch {
+    setMessages(prev => [...prev, { role: "model", parts: [{ text: "Failed to respond." }] }]);
+    toast.error("AI failed to respond.");
+  } finally { setIsLoading(false); }
+};
   const navigate = (direction: number) => {
     if (viewMode === "month") setCurrentDate(prev => direction > 0 ? addMonths(prev, 1) : subMonths(prev, 1));
     else if (viewMode === "week") setCurrentDate(prev => direction > 0 ? addWeeks(prev, 1) : subWeeks(prev, 1));
@@ -235,7 +256,13 @@ export default function App() {
             onClick={handleConnect}
             className="w-full h-14 bg-[#212529] text-white hover:bg-[#212529]/90 rounded-xl font-sans font-semibold text-base flex items-center justify-center gap-3"
           >
-            Connect to Google Calendar
+            <svg width="20" height="20" viewBox="0 0 48 48" fill="none">
+              <path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.1 8 2.9l5.7-5.7C34.5 6.5 29.5 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.2-.1-2.4-.4-3.5z"/>
+              <path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 16 19 13 24 13c3.1 0 5.8 1.1 8 2.9l5.7-5.7C34.5 6.5 29.5 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/>
+              <path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.3 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8H6.3C9.7 35.7 16.3 44 24 44z"/>
+              <path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.3-2.3 4.2-4.3 5.6l6.2 5.2C41 35.7 44 30.3 44 24c0-1.2-.1-2.4-.4-3.5z"/>
+            </svg>
+            Continue with Google
           </Button>
           <p className="text-xs text-[#212529]/30">By continuing, you agree to let CTRL+ADHD access your Google Calendar</p>
         </motion.div>
@@ -246,12 +273,9 @@ export default function App() {
   return (
     <div className="flex flex-col h-screen bg-[#F8F9FA] text-[#212529] font-sans">
       <header className="flex items-center justify-between px-6 py-3 sticky top-0 z-20 bg-[#F8F9FA]">
-        {/* Left: Logo only */}
         <div className="flex items-center">
           <img src={logo} alt="Ctrl+ADHD" className="w-12 h-12" />
         </div>
-
-        {/* Right: all controls */}
         <div className="flex items-center gap-3">
           <div className="flex items-center bg-[#212529]/5 p-1 rounded-xl">
             {(['day', 'week', 'month'] as ViewMode[]).map(mode => (
@@ -289,11 +313,11 @@ export default function App() {
           <Button variant="ghost" size="icon" onClick={handleLogout} title="Log out">
             <LogOut className="w-4 h-4" />
           </Button>
-          {/* Profile avatar */}
           {userProfile?.picture ? (
             <img
               src={userProfile.picture}
               alt={userProfile.name}
+              referrerPolicy="no-referrer"
               className="w-8 h-8 rounded-full object-cover cursor-pointer border border-[#212529]/10"
               title={userProfile.name}
             />

@@ -4,6 +4,8 @@ import { OAuth2Client } from 'google-auth-library';
 export const SCOPES = [
   'https://www.googleapis.com/auth/calendar.events',
   'https://www.googleapis.com/auth/calendar.readonly',
+  'https://www.googleapis.com/auth/userinfo.profile',
+  'https://www.googleapis.com/auth/userinfo.email',
 ];
 
 export function getOAuth2Client(redirectUri: string): OAuth2Client {
