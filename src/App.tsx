@@ -8,6 +8,7 @@ import { Calendar, MessageSquare, LogOut, Settings, Calendar as CalendarIcon, Se
 import { motion, AnimatePresence } from "motion/react";
 import { Toaster } from "@/components/ui/sonner";
 import { toast } from "sonner";
+import { supabase } from "@/lib/supabase";
 import { 
   format, 
   startOfMonth, 
@@ -105,42 +106,26 @@ export default function App() {
   }, [isAuthenticated, currentDate, viewMode]);
 
   const checkAuthStatus = async () => {
-    try {
-      const res = await fetch("/api/auth/status");
-      const data = await res.json();
-      setIsAuthenticated(data.isAuthenticated);
-    } catch (error) {
-      console.error("Auth check failed:", error);
-      setIsAuthenticated(false);
-    }
+    const { data } = await supabase.auth.getSession();
+    setIsAuthenticated(!!data.session);
   };
 
   const handleConnect = async () => {
-    try {
-      const res = await fetch("/api/auth/url");
-      const { url } = await res.json();
-      const authWindow = window.open(url, "oauth_popup", "width=600,height=700");
-      
-      if (!authWindow) {
-        toast.error("Popup blocked. Please allow popups to connect.");
-        return;
-      }
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider: "google",
+      options: {
+        redirectTo: window.location.origin,
+      },
+    });
 
-      const handleMessage = (event: MessageEvent) => {
-        if (event.data?.type === "OAUTH_AUTH_SUCCESS") {
-          setIsAuthenticated(true);
-          toast.success("Successfully connected to Google Calendar!");
-          window.removeEventListener("message", handleMessage);
-        }
-      };
-      window.addEventListener("message", handleMessage);
-    } catch (error) {
-      toast.error("Failed to start authentication.");
+    if (error) {
+      toast.error("Failed to start Google login.");
+      console.error(error);
     }
   };
 
   const handleLogout = async () => {
-    await fetch("/api/auth/logout", { method: "POST" });
+    await supabase.auth.signOut();
     setIsAuthenticated(false);
     setEvents([]);
     setMessages([]);
@@ -266,7 +251,7 @@ export default function App() {
             onClick={handleConnect}
             className="w-full h-12 bg-[#212529] text-white hover:bg-[#212529]/90 rounded-xl font-sans font-semibold"
           >
-            Connect Google Calendar
+            Connect to Google Calendar
           </Button>
         </motion.div>
       </div>
