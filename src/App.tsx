@@ -130,7 +130,7 @@ export default function App() {
   const [events, setEvents] = useState<CalendarEvent[]>([]);
   const [isFetchingEvents, setIsFetchingEvents] = useState(false);
   const [currentDate, setCurrentDate] = useState(new Date());
-  const [viewMode, setViewMode] = useState<ViewMode>("month");
+  const [viewMode, setViewMode] = useState<ViewMode>("day");
   const [now, setNow] = useState(new Date());
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const dayScrollRef = useRef<HTMLDivElement>(null);
