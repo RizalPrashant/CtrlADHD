@@ -28,12 +28,9 @@ import {
   addDays,
   subDays,
   eachHourOfInterval,
+  differenceInMinutes,
+  addMinutes,
 } from "date-fns";
-
-interface Message {
-  role: "user" | "model";
-  parts: { text: string }[];
-}
 
 interface CalendarEvent {
   id: string;
@@ -42,6 +39,56 @@ interface CalendarEvent {
   end: { dateTime?: string; date?: string };
   location?: string;
   description?: string;
+}
+
+function getEventTimelineSegment(
+  event: CalendarEvent,
+  day: Date
+): { top: number; height: number } | null {
+  if (!event.start.dateTime) return null;
+  const start = parseISO(event.start.dateTime);
+  const end = event.end.dateTime
+    ? parseISO(event.end.dateTime)
+    : addMinutes(start, 60);
+  const dayStart = startOfDay(day);
+  const dayEnd = endOfDay(day);
+  if (end <= dayStart || start >= dayEnd) return null;
+  const segStart = start < dayStart ? dayStart : start;
+  const segEnd = end > dayEnd ? dayEnd : end;
+  const durationMins = differenceInMinutes(segEnd, segStart);
+  if (durationMins <= 0) return null;
+  const top =
+    segStart.getHours() * 60 + segStart.getMinutes() + segStart.getSeconds() / 60;
+  const height = Math.max(durationMins, 18);
+  return { top, height };
+}
+
+function getTimedEventsOverlappingDay(day: Date, allEvents: CalendarEvent[]): CalendarEvent[] {
+  return allEvents.filter(event => {
+    if (!event.start.dateTime) return false;
+    const start = parseISO(event.start.dateTime);
+    const end = event.end.dateTime ? parseISO(event.end.dateTime) : addMinutes(start, 60);
+    const dayStart = startOfDay(day);
+    const dayEnd = endOfDay(day);
+    return start < dayEnd && end > dayStart;
+  });
+}
+
+function formatEventTimeRange(event: CalendarEvent): string | null {
+  if (!event.start.dateTime) return null;
+  const start = parseISO(event.start.dateTime);
+  if (event.end.dateTime) {
+    const end = parseISO(event.end.dateTime);
+    return `${format(start, "h:mm a")} – ${format(end, "h:mm a")}`;
+  }
+  return format(start, "h:mm a");
+}
+
+const MINUTES_PER_DAY = 24 * 60;
+
+interface Message {
+  role: "user" | "model";
+  parts: { text: string }[];
 }
 
 interface UserProfile {
@@ -253,12 +300,6 @@ export default function App() {
     return isSameDay(eventDate, day);
   });
 
-  const getEventsForHour = (day: Date, hour: number) => events.filter(event => {
-    if (!event.start.dateTime) return false;
-    const eventStart = parseISO(event.start.dateTime);
-    return isSameDay(eventStart, day) && eventStart.getHours() === hour;
-  });
-
   const getInitial = () => {
     if (userProfile?.name) return userProfile.name.charAt(0).toUpperCase();
     if (userProfile?.email) return userProfile.email.charAt(0).toUpperCase();
@@ -402,53 +443,99 @@ export default function App() {
             </div>
 
             {viewMode === 'day' ? (
-              <div className="flex flex-col relative">
+              <div className="relative flex">
                 {isSameDay(currentDate, now) && (
-                  <div className="absolute left-16 right-0 border-t-2 border-red-500 z-10 flex justify-start items-center pointer-events-none" style={{ top: `${(now.getHours() * 60) + now.getMinutes()}px` }}>
+                  <div
+                    className="absolute left-16 right-0 border-t-2 border-red-500 z-30 flex justify-start items-center pointer-events-none"
+                    style={{ top: `${(now.getHours() * 60) + now.getMinutes()}px` }}
+                  >
                     <span className="bg-red-500 text-white text-[8px] font-bold px-1.5 py-0.5 rounded-r">{format(now, "h:mm a")}</span>
                   </div>
                 )}
-                {hours.map((hour, i) => (
-                  <div key={i} className="flex border-b border-[#212529]/5 min-h-[60px]">
-                    <div className="w-16 flex-none flex items-center justify-center border-r border-[#212529]/5">
+                <div className="w-16 flex-none flex flex-col border-r border-[#212529]/5 bg-[#F8F9FA]/30">
+                  {hours.map((hour, i) => (
+                    <div key={i} className="h-[60px] flex items-start justify-center border-b border-[#212529]/5 pt-0.5 shrink-0">
                       <span className="text-[10px] font-mono text-[#212529]/40">{format(hour, "h a")}</span>
                     </div>
-                    <div className="flex-1 p-2 space-y-1">
-                      {getEventsForHour(currentDate, hour.getHours()).map(event => (
-                        <div key={event.id} className="text-[9px] p-1.5 bg-[#212529]/5 rounded border-l-2 border-[#212529] font-medium">
-                          <div className="truncate">{event.summary}</div>
-                          {event.start.dateTime && <div className="text-[8px] opacity-60 mt-0.5">{format(parseISO(event.start.dateTime), "h:mm a")}</div>}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                ))}
+                  ))}
+                </div>
+                <div className="flex-1 relative border-b border-[#212529]/5" style={{ height: MINUTES_PER_DAY }}>
+                  {hours.map((_, i) => (
+                    <div
+                      key={i}
+                      className="absolute left-0 right-0 border-b border-[#212529]/5 pointer-events-none"
+                      style={{ top: i * 60, height: 60 }}
+                    />
+                  ))}
+                  {getTimedEventsOverlappingDay(currentDate, events).map(event => {
+                    const seg = getEventTimelineSegment(event, currentDate);
+                    if (!seg) return null;
+                    const range = formatEventTimeRange(event);
+                    return (
+                      <div
+                        key={event.id}
+                        className="absolute left-1 right-1 z-20 overflow-hidden rounded border-l-2 border-[#212529] bg-[#212529]/5 px-1.5 py-1 text-[9px] font-medium leading-tight shadow-sm"
+                        style={{ top: seg.top, height: seg.height, minHeight: 18 }}
+                        title={range ? `${event.summary} (${range})` : event.summary}
+                      >
+                        <div className="truncate">{event.summary}</div>
+                        {range && <div className="text-[8px] font-normal opacity-70">{range}</div>}
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             ) : viewMode === 'week' ? (
-              <div className="flex flex-col relative">
+              <div className="relative flex">
                 {calendarDays.some(day => isSameDay(day, now)) && (
-                  <div className="absolute left-16 right-0 border-t-2 border-red-500 z-10 flex justify-start items-center pointer-events-none" style={{ top: `${(now.getHours() * 60) + now.getMinutes()}px` }}>
+                  <div
+                    className="absolute left-16 right-0 border-t-2 border-red-500 z-30 flex justify-start items-center pointer-events-none"
+                    style={{ top: `${(now.getHours() * 60) + now.getMinutes()}px` }}
+                  >
                     <span className="bg-red-500 text-white text-[8px] font-bold px-1.5 py-0.5 rounded-r">{format(now, "h:mm a")}</span>
                   </div>
                 )}
-                {hours.map((hour, i) => (
-                  <div key={i} className="flex border-b border-[#212529]/5 min-h-[60px]">
-                    <div className="w-16 flex-none flex items-center justify-center border-r border-[#212529]/5 bg-[#F8F9FA]/30">
+                <div className="w-16 flex-none flex flex-col border-r border-[#212529]/5 bg-[#F8F9FA]/30">
+                  {hours.map((hour, i) => (
+                    <div key={i} className="h-[60px] flex items-start justify-center border-b border-[#212529]/5 pt-0.5 shrink-0">
                       <span className="text-[10px] font-mono text-[#212529]/40">{format(hour, "h a")}</span>
                     </div>
-                    <div className="flex-1 grid grid-cols-7">
-                      {calendarDays.map((day, j) => (
-                        <div key={j} className={`p-1 border-r border-[#212529]/5 ${isToday(day) ? 'bg-blue-50/20' : ''}`}>
-                          {getEventsForHour(day, hour.getHours()).map(event => (
-                            <div key={event.id} className="text-[8px] p-1 bg-[#212529]/5 rounded border-l-2 border-[#212529] font-medium truncate" title={event.summary}>
-                              {event.summary}
+                  ))}
+                </div>
+                <div className="flex-1 relative border-b border-[#212529]/5" style={{ height: MINUTES_PER_DAY }}>
+                  {hours.map((_, i) => (
+                    <div
+                      key={i}
+                      className="absolute left-0 right-0 border-b border-[#212529]/5 pointer-events-none"
+                      style={{ top: i * 60, height: 60 }}
+                    />
+                  ))}
+                  <div className="absolute inset-0 grid grid-cols-7">
+                    {calendarDays.map((day, j) => (
+                      <div
+                        key={day.toString()}
+                        className={`relative border-r border-[#212529]/5 ${j === 6 ? "border-r-0" : ""} ${isToday(day) ? "bg-blue-50/20" : ""}`}
+                      >
+                        {getTimedEventsOverlappingDay(day, events).map(event => {
+                          const seg = getEventTimelineSegment(event, day);
+                          if (!seg) return null;
+                          const range = formatEventTimeRange(event);
+                          return (
+                            <div
+                              key={`${event.id}-${j}`}
+                              className="absolute left-0.5 right-0.5 z-20 overflow-hidden rounded border-l-2 border-[#212529] bg-[#212529]/5 px-1 py-0.5 text-[8px] font-medium leading-tight shadow-sm"
+                              style={{ top: seg.top, height: seg.height, minHeight: 16 }}
+                              title={range ? `${event.summary} (${range})` : event.summary}
+                            >
+                              <div className="truncate">{event.summary}</div>
+                              {range && <div className="text-[7px] font-normal opacity-70 leading-tight">{range}</div>}
                             </div>
-                          ))}
-                        </div>
-                      ))}
-                    </div>
+                          );
+                        })}
+                      </div>
+                    ))}
                   </div>
-                ))}
+                </div>
               </div>
             ) : (
               <div className="grid grid-cols-7 h-full">
@@ -461,11 +548,19 @@ export default function App() {
                       {format(day, "d")}
                     </span>
                     <div className="space-y-1 mt-1">
-                      {getEventsForDay(day).map(event => (
-                        <div key={event.id} className="text-[9px] p-1.5 bg-[#212529]/5 rounded border-l-2 border-[#212529] font-medium" title={event.summary}>
-                          <div className="truncate">{event.summary}</div>
-                        </div>
-                      ))}
+                      {getEventsForDay(day).map(event => {
+                        const range = formatEventTimeRange(event);
+                        return (
+                          <div
+                            key={event.id}
+                            className="text-[9px] p-1.5 bg-[#212529]/5 rounded border-l-2 border-[#212529] font-medium"
+                            title={range ? `${event.summary} (${range})` : event.summary}
+                          >
+                            <div className="truncate">{event.summary}</div>
+                            {range && <div className="text-[8px] font-normal opacity-60 mt-0.5 leading-tight">{range}</div>}
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
                 ))}
